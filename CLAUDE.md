@@ -20,6 +20,7 @@ Architecture: https://claude.ai/artifact/W2HP9CW61s43uJJXtuBRSX
 - `supabase/migrations/` schema + row-level security; `supabase/functions/` coach and analyst agents
 - `pipeline/steps.ts` deterministic import steps; `.claude/agents/` content agents; `.claude/skills/` their rules
 - Import a batch: `/import-batch <name>` (see `.claude/commands/import-batch.md`)
+- Daily cloud run (scheduled, 2 PM Eastern): `/daily-run` = knowledge layer → handoff (`src/engine/handoff.ts`, skill `question-handoff-contract`) → `production-agent`. Inbox: PDFs in the project files. Plugin zip: `scripts/build-plugin.sh`
 
 ## Commands
 - `npm test` engine tests · `npx tsc --noEmit -p .` types · `npm run build` production build
