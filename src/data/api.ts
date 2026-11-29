@@ -6,19 +6,11 @@ import type { SessionSummary } from '../engine/scoring';
 
 const url = import.meta.env.VITE_SUPABASE_URL as string;
 const anon = import.meta.env.VITE_SUPABASE_ANON_KEY as string;
-export const supabase = createClient(url, anon);
+// No sign-in: the app always talks to the database as the public anon role (see migration 0003).
+export const supabase = createClient(url, anon, { auth: { persistSession: false, autoRefreshToken: false } });
 
 /** Minimum live questions in a domain before sessions use it. */
 export const MIN_LIVE_PER_DOMAIN = 15;
-
-export interface Member { role: 'student' | 'parent'; display_name: string }
-
-export async function getMember(): Promise<Member | null> {
-  const { data: u } = await supabase.auth.getUser();
-  if (!u.user) return null;
-  const { data } = await supabase.from('members').select('role, display_name').eq('user_id', u.user.id).maybeSingle();
-  return (data as Member) ?? null;
-}
 
 const fromRow = (r: Record<string, unknown>): Question =>
   Question.parse({
@@ -116,4 +108,10 @@ export async function coachNote(summary: SessionSummary, domainName: string): Pr
   } catch {
     return null;
   }
+}
+
+/** Parent review of a flagged question: keep it (live) or retire it. Only works on questions in review. */
+export async function reviewQuestion(id: string, keep: boolean) {
+  const { error } = await supabase.rpc('review_question', { p_id: id, p_keep: keep });
+  if (error) console.error('review not saved', error);
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { supabase } from '../data/api';
+import { supabase, reviewQuestion } from '../data/api';
 import { DOMAINS } from '../engine/taxonomy';
 
 interface SessionRow { started_at: string; domain: string; answered: number | null; correct: number | null; percent: number | null; medium_hard_correct: number | null }
@@ -50,7 +50,7 @@ export function Progress({ onBack }: { onBack: () => void }) {
   })();
 
   const decide = async (id: string, keep: boolean) => {
-    await supabase.from('questions').update({ status: keep ? 'live' : 'retired' }).eq('id', id);
+    await reviewQuestion(id, keep);
     void load();
   };
 
