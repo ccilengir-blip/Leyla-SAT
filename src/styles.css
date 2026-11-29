@@ -53,3 +53,9 @@ th, td { padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--line
 .heat td:not(:first-child) { text-align: center; border-radius: 6px; }
 .review { border-top: 1px solid var(--line); padding: 8px 0; }
 button.listen { background: var(--card); color: var(--ink); border: 1px solid var(--line); padding: 10px 16px; margin-top: 8px; font-weight: 600; }
+button.install { display: block; width: 100%; margin-top: 12px; }
+/* Desktop: a little more room in the installed app window. */
+@media (min-width: 1024px) {
+  .home, .session, .end, .progress { max-width: 760px; padding-top: 40px; }
+  .stem, .explanation .note { font-size: 1.12rem; }
+}
