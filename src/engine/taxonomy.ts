@@ -16,6 +16,10 @@ export type DomainId =
 export interface Domain {
   id: DomainId;
   name: string;
+  /** Short label for tight spaces (parent view bars). */
+  shortName: string;
+  /** One line under the domain name on Home, summarising the bank's skills in this domain. */
+  blurb: string;
   section: Section;
   skills: string[];
   /** Starting rotation weight before Leyla has any results; higher = more sessions. */
@@ -25,23 +29,23 @@ export interface Domain {
 // Prior weights reflect her PSAT (Nov 2026): Algebra and Expression of Ideas weakest.
 export const DOMAINS: Domain[] = [
   {
-    id: 'information-and-ideas', name: 'Information and Ideas', section: 'RW', priorWeight: 0.8,
+    id: 'information-and-ideas', name: 'Information and Ideas', shortName: 'Information & Ideas', blurb: 'Central ideas, evidence and inferences', section: 'RW', priorWeight: 0.8,
     skills: ['Central Ideas and Details', 'Command of Evidence', 'Inferences'],
   },
   {
-    id: 'craft-and-structure', name: 'Craft and Structure', section: 'RW', priorWeight: 0.8,
+    id: 'craft-and-structure', name: 'Craft and Structure', shortName: 'Craft & Structure', blurb: 'Words in context, text structure and cross-text connections', section: 'RW', priorWeight: 0.8,
     skills: ['Words in Context', 'Text Structure and Purpose', 'Cross-Text Connections'],
   },
   {
-    id: 'expression-of-ideas', name: 'Expression of Ideas', section: 'RW', priorWeight: 1.6,
+    id: 'expression-of-ideas', name: 'Expression of Ideas', shortName: 'Expression of Ideas', blurb: 'Rhetorical synthesis and transitions', section: 'RW', priorWeight: 1.6,
     skills: ['Rhetorical Synthesis', 'Transitions'],
   },
   {
-    id: 'standard-english-conventions', name: 'Standard English Conventions', section: 'RW', priorWeight: 1.0,
+    id: 'standard-english-conventions', name: 'Standard English Conventions', shortName: 'Standard English', blurb: 'Sentence boundaries, form, structure and sense', section: 'RW', priorWeight: 1.0,
     skills: ['Boundaries', 'Form, Structure, and Sense'],
   },
   {
-    id: 'algebra', name: 'Algebra', section: 'MATH', priorWeight: 1.6,
+    id: 'algebra', name: 'Algebra', shortName: 'Algebra', blurb: 'Linear equations, systems and linear functions', section: 'MATH', priorWeight: 1.6,
     skills: [
       'Linear equations in one variable',
       'Linear functions',
@@ -51,7 +55,7 @@ export const DOMAINS: Domain[] = [
     ],
   },
   {
-    id: 'advanced-math', name: 'Advanced Math', section: 'MATH', priorWeight: 1.0,
+    id: 'advanced-math', name: 'Advanced Math', shortName: 'Advanced Math', blurb: 'Nonlinear functions, equations and equivalent expressions', section: 'MATH', priorWeight: 1.0,
     skills: [
       'Nonlinear functions',
       'Nonlinear equations in one variable and systems of equations in two variables',
@@ -59,7 +63,7 @@ export const DOMAINS: Domain[] = [
     ],
   },
   {
-    id: 'problem-solving-and-data-analysis', name: 'Problem-Solving and Data Analysis', section: 'MATH', priorWeight: 0.8,
+    id: 'problem-solving-and-data-analysis', name: 'Problem-Solving and Data Analysis', shortName: 'Problem-Solving & Data', blurb: 'Ratios, percentages, data and probability', section: 'MATH', priorWeight: 0.8,
     skills: [
       'Ratios, rates, proportional relationships, and units',
       'Percentages',
@@ -71,7 +75,7 @@ export const DOMAINS: Domain[] = [
     ],
   },
   {
-    id: 'geometry-and-trigonometry', name: 'Geometry and Trigonometry', section: 'MATH', priorWeight: 0.7,
+    id: 'geometry-and-trigonometry', name: 'Geometry and Trigonometry', shortName: 'Geometry & Trig', blurb: 'Area, volume, triangles, trigonometry and circles', section: 'MATH', priorWeight: 0.7,
     skills: ['Area and volume', 'Lines, angles, and triangles', 'Right triangles and trigonometry', 'Circles'],
   },
 ];
@@ -81,5 +85,8 @@ export const domainById = (id: DomainId): Domain => {
   if (!d) throw new Error(`Unknown domain ${id}`);
   return d;
 };
+
+/** How the app names a section to Leyla. */
+export const sectionLabel = (s: Section): string => (s === 'RW' ? 'Reading & Writing' : 'Math');
 
 export const otherSection = (s: Section): Section => (s === 'RW' ? 'MATH' : 'RW');
