@@ -213,3 +213,5 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
   .dmp { height: 100%; }
   .calcon .body { padding-right: calc(min(46%, 500px) + 56px); grid-template-columns: minmax(0, 1fr); }
 }
+/* Shown only when the browser blocks the voice-over from starting on its own. */
+.btn.listen { width: auto; padding: 10px 16px; align-self: flex-start; border: 1px solid var(--line); }

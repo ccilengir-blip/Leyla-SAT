@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { nextTier, startingTier, pickNextDomain, pickFollowUp, pickQuestion } from '../src/engine/rules';
 import {
-  SESSION_MS, GRACE_CAP_MS, NO_NEW_QUESTION_MS, tick, startExplanation, dismissExplanation,
+  SESSION_MS, GRACE_CAP_MS, NO_NEW_QUESTION_MS, tick, startExplanation, dismissExplanation, setAudioPlaying,
   canStartQuestion, ClockState, formatRemaining,
 } from '../src/engine/clock';
 import { summarize, fallbackNote } from '../src/engine/scoring';
@@ -13,7 +13,7 @@ const fixture = (id: string, over: Partial<Question> = {}): Question => ({
   id, source: 'college-board-eqb', sourceId: `fixture-${id}`, section: 'MATH', domain: 'algebra',
   skill: 'Linear functions', difficulty: 'Easy', passage: null, stem: 'fixture', figureUrl: null,
   choices: [{ id: 'A', text: 'a' }, { id: 'B', text: 'b' }], answer: ['A'], rationale: 'fixture',
-  explanations: {}, diagram: null, status: 'live', ...over,
+  explanations: {}, explanationAudio: {}, diagram: null, status: 'live', ...over,
 });
 
 describe('tiers', () => {
@@ -103,6 +103,22 @@ describe('15-minute hard stop', () => {
     const s = startExplanation(base, 'q', start + SESSION_MS - 5_000, 20_000); // reveal ends 15 s after 0:00
     expect(tick(s, start + SESSION_MS + 10_000).phase.kind).toBe('explanation');
     expect(tick(s, start + SESSION_MS + 15_000).phase.kind).toBe('frozen');
+  });
+  it('lets the voice-over finish after 0:00, then freezes', () => {
+    let s = startExplanation(base, 'q', start + SESSION_MS - 5_000, 3_000); // reveal done before 0:00
+    s = setAudioPlaying(s, true, start + SESSION_MS - 5_000);
+    expect(tick(s, start + SESSION_MS + 8_000).phase.kind).toBe('explanation');
+    expect(setAudioPlaying(s, false, start + SESSION_MS + 9_000).phase.kind).toBe('frozen');
+  });
+  it('voice-over ending before 0:00 does not freeze', () => {
+    let s = startExplanation(base, 'q', start + 60_000, 3_000);
+    s = setAudioPlaying(s, true, start + 60_000);
+    expect(setAudioPlaying(s, false, start + 80_000).phase.kind).toBe('explanation');
+  });
+  it('safety cap freezes even while the voice-over plays', () => {
+    let s = startExplanation(base, 'q', start + SESSION_MS - 5_000, 3_000);
+    s = setAudioPlaying(s, true, start + SESSION_MS - 5_000);
+    expect(tick(s, start + SESSION_MS + GRACE_CAP_MS).phase.kind).toBe('frozen');
   });
   it('freezes when she taps Got it after 0:00', () => {
     const s = startExplanation(base, 'q', start + SESSION_MS - 5_000, 20_000);

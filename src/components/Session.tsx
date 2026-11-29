@@ -4,8 +4,9 @@ import { isCorrect } from '../engine/schema';
 import { DomainId, Tier, domainById, sectionLabel } from '../engine/taxonomy';
 import { likelyUpcoming, nextTier, pickFollowUp, pickQuestion, startingTier } from '../engine/rules';
 import {
-  ClockState, SESSION_MS, canStartQuestion, deadlineOf, dismissExplanation, formatRemaining, remainingMs, startExplanation, tick,
+  ClockState, SESSION_MS, canStartQuestion, deadlineOf, dismissExplanation, formatRemaining, remainingMs, startExplanation, tick, withAudio,
 } from '../engine/clock';
+import { audioUrlFor } from '../engine/voice';
 import { Attempt, SessionSummary, fallbackNote, summarize } from '../engine/scoring';
 import * as api from '../data/api';
 import { Diagram, STEP_MS, revealMsFor } from '../diagrams/Diagram';
@@ -145,6 +146,12 @@ export function Session({ plan, onDone }: { plan: Plan; onDone: () => void }) {
     }
   }, [step, clock, serverNow]);
 
+  // Julian's voice-over started or stopped. At 0:00 the clock waits for it to stop (60 s cap);
+  // the regular tick does the freezing, so it also writes the summary.
+  const onAudio = useCallback((playing: boolean) => {
+    setClock((c) => (c ? withAudio(c, playing) : c));
+  }, []);
+
   const gotIt = useCallback(() => {
     if (step.kind !== 'explanation' || !clock) return;
     const next = dismissExplanation(clock, serverNow());
@@ -192,8 +199,8 @@ export function Session({ plan, onDone }: { plan: Plan; onDone: () => void }) {
       {step.kind === 'explanation' && clock && (
         <ExplanationView key={step.q.id} q={step.q} response={step.response} onGotIt={gotIt}
           pastZero={pastZero} finishPct={clock.phase.kind === 'explanation' && pastZero
-            ? (100 * (t - deadlineOf(clock))) / Math.max(1, Math.min(clock.phase.revealEndsAt, deadlineOf(clock) + 60000) - deadlineOf(clock)) : 0}
-          shownAt={step.shownAt} now={now} />
+            ? (100 * (t - deadlineOf(clock))) / Math.max(1, (clock.phase.audioPlaying ? deadlineOf(clock) + 60000 : Math.min(clock.phase.revealEndsAt, deadlineOf(clock) + 60000)) - deadlineOf(clock)) : 0}
+          shownAt={step.shownAt} now={now} onAudio={onAudio} />
       )}
       {step.kind === 'nearly-up' && (
         <main className="body">
@@ -273,10 +280,41 @@ function CorrectView({ q, response, streak, onNext }: { q: Question; response: s
   );
 }
 
-function ExplanationView({ q, response, onGotIt, pastZero, finishPct, shownAt, now }: {
+function ExplanationView({ q, response, onGotIt, pastZero, finishPct, shownAt, now, onAudio }: {
   q: Question; response: string; onGotIt: () => void; pastZero: boolean; finishPct: number; shownAt: number; now: number;
+  onAudio: (playing: boolean) => void;
 }) {
   const note = q.explanations[response] ?? q.explanations['default'] ?? null;
+  const audioUrl = audioUrlFor(q, response);
+  const audio = useRef<HTMLAudioElement | null>(null);
+  const [blocked, setBlocked] = useState(false); // the browser refused autoplay: show a Listen button
+
+  useEffect(() => {
+    if (!audioUrl) return;
+    const el = new Audio(audioUrl);
+    audio.current = el;
+    const on = () => onAudio(true);
+    const off = () => onAudio(false);
+    el.addEventListener('playing', on);
+    el.addEventListener('ended', off);
+    el.addEventListener('pause', off);
+    el.addEventListener('error', off);
+    el.play().catch(() => setBlocked(true));
+    return () => {
+      el.pause();
+      el.removeEventListener('playing', on);
+      el.removeEventListener('ended', off);
+      el.removeEventListener('pause', off);
+      el.removeEventListener('error', off);
+      audio.current = null;
+      onAudio(false);
+    };
+  }, [audioUrl, onAudio]);
+
+  const listen = () => {
+    setBlocked(false);
+    void audio.current?.play().catch(() => setBlocked(true));
+  };
   const right = q.choices.length > 0 ? q.answer.join(', ') : q.answer[0];
   const spec = q.diagram;
   const totalSteps = spec?.kind === 'steps' ? spec.steps.length : 0;
@@ -294,6 +332,7 @@ function ExplanationView({ q, response, onGotIt, pastZero, finishPct, shownAt, n
             <div style={{ background: 'var(--bad-soft)' }}>You chose <b style={{ display: 'inline', color: 'var(--bad)' }}>{response}</b></div>
             <div style={{ background: 'var(--good-soft)' }}>Correct answer <b style={{ display: 'inline', color: 'var(--good)' }}><MathText text={right} /></b></div>
           </div>
+          {audioUrl && blocked && <button className="btn ghost listen" onClick={listen}>▶ Listen</button>}
           <p className="note"><MathText text={note ?? q.rationale} /></p>
           {pastZero && (
             <div>
@@ -316,7 +355,7 @@ function ExplanationView({ q, response, onGotIt, pastZero, finishPct, shownAt, n
           )}
         </ColB>
       </main>
-      <footer className="foot"><button className="btn" onClick={onGotIt}>{pastZero ? 'Show my summary' : 'Got it'}</button></footer>
+      <footer className="foot"><button className="btn" onClick={() => { audio.current?.pause(); onGotIt(); }}>{pastZero ? 'Show my summary' : 'Got it'}</button></footer>
     </>
   );
 }
