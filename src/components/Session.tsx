@@ -12,6 +12,7 @@ import * as api from '../data/api';
 import { Diagram, STEP_MS, revealMsFor } from '../diagrams/Diagram';
 import { MathText } from './MathText';
 import type { Plan } from './Home';
+import { setInSession } from '../pwa';
 import { CalcButton, CheckIcon, ClockIcon, ColA, ColB, DesmosPanel, LockIcon, SectionTag, TopBar } from './ui';
 
 type Step =
@@ -60,6 +61,9 @@ export function Session({ plan, onDone }: { plan: Plan; onDone: () => void }) {
       }
     })();
   }, [plan, domain.name, domain.section, serverNow]);
+
+  // Hold app updates until the session is over.
+  useEffect(() => { setInSession(true); return () => setInSession(false); }, []);
 
   // Tick 4 times a second; freeze when the clock says so.
   useEffect(() => {
