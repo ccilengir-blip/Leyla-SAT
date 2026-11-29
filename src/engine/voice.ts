@@ -11,9 +11,9 @@ export const VOICE = {
   name: 'Julian',
   voiceType: 'preset',
   voiceId: '95429266-c0ac-4137-a209-63b8812b0f23',
-  // Lower stability lets the voice vary pitch and pace like a person talking; 0.35 tested best
-  // against 0.5 (flatter). similarity_boost keeps it recognisably the same voice every time.
-  stability: 0.35,
+  // Cengiz compared 0.35 (more expressive) with 0.5 (steadier) and chose 0.5 on 2026-11-29.
+  // similarity_boost keeps it recognisably the same voice every time.
+  stability: 0.5,
   similarityBoost: 0.8,
 } as const;
 
