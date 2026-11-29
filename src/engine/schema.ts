@@ -64,6 +64,8 @@ export const Question = z.object({
   rationale: z.string().min(1), // official College Board rationale, verbatim
   explanations: z.record(z.string(), z.string().max(400)).default({}), // per wrong choice id, or "default"
   diagram: DiagramSpec.nullable().default(null),
+  // Julian's voice-over per explanation key, made from toSpokenScript(note). `v` is VOICE_VERSION.
+  explanationAudio: z.record(z.string(), z.object({ url: z.string().url(), v: z.number().int() })).default({}),
   status: z.enum(['draft', 'verified', 'live', 'retired', 'review']),
 });
 export type Question = z.infer<typeof Question>;

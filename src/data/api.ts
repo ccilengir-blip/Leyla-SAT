@@ -24,7 +24,7 @@ const fromRow = (r: Record<string, unknown>): Question =>
   Question.parse({
     id: r.id, source: r.source, sourceId: r.source_id, section: r.section, domain: r.domain, skill: r.skill,
     difficulty: r.difficulty, passage: r.passage, stem: r.stem, figureUrl: r.figure_url, choices: r.choices,
-    answer: r.answer, rationale: r.rationale, explanations: r.explanations, diagram: r.diagram, status: r.status,
+    answer: r.answer, rationale: r.rationale, explanations: r.explanations, diagram: r.diagram, explanationAudio: r.explanation_audio ?? {}, status: r.status,
   });
 
 export async function loadPool(domain: DomainId): Promise<Question[]> {

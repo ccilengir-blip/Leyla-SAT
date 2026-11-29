@@ -4,8 +4,9 @@ import { isCorrect } from '../engine/schema';
 import { DomainId, Tier, domainById } from '../engine/taxonomy';
 import { nextTier, pickFollowUp, pickNextDomain, pickQuestion, startingTier } from '../engine/rules';
 import {
-  ClockState, canStartQuestion, dismissExplanation, formatRemaining, remainingMs, startExplanation, tick,
+  ClockState, canStartQuestion, dismissExplanation, formatRemaining, remainingMs, startExplanation, tick, withAudio,
 } from '../engine/clock';
+import { audioUrlFor } from '../engine/voice';
 import { Attempt, SessionSummary, fallbackNote, summarize } from '../engine/scoring';
 import * as api from '../data/api';
 import { Diagram, revealMsFor } from '../diagrams/Diagram';
@@ -134,6 +135,12 @@ export function Session({ onDone }: { onDone: () => void }) {
     }
   }, [step, clock, serverNow, serveNext]);
 
+  // Julian's voice-over started or stopped. At 0:00 the clock waits for it to stop (60 s cap);
+  // the 4-per-second tick above does the freezing, so it also writes the summary.
+  const onAudio = useCallback((playing: boolean) => {
+    setClock((c) => (c ? withAudio(c, playing) : c));
+  }, []);
+
   const gotIt = useCallback(() => {
     if (step.kind !== 'explanation' || !clock) return;
     const next = dismissExplanation(clock, serverNow());
@@ -159,7 +166,7 @@ export function Session({ onDone }: { onDone: () => void }) {
         <span className={`timer ${left <= 60000 ? 'last-minute' : ''}`} aria-live="off">{pastZero ? 'Finishing up' : formatRemaining(left)}</span>
       </header>
       {step.kind === 'question' && <QuestionView key={step.q.id} q={step.q} isFollowUp={step.isFollowUp} onAnswer={answer} />}
-      {step.kind === 'explanation' && <ExplanationView q={step.q} response={step.response} onGotIt={gotIt} />}
+      {step.kind === 'explanation' && <ExplanationView key={step.q.id} q={step.q} response={step.response} onGotIt={gotIt} onAudio={onAudio} />}
       {step.kind === 'nearly-up' && <div className="center muted">Time's nearly up. Nice work today.</div>}
     </div>
   );
@@ -191,16 +198,49 @@ function QuestionView({ q, isFollowUp, onAnswer }: { q: Question; isFollowUp: bo
   );
 }
 
-function ExplanationView({ q, response, onGotIt }: { q: Question; response: string; onGotIt: () => void }) {
+function ExplanationView({ q, response, onGotIt, onAudio }: {
+  q: Question; response: string; onGotIt: () => void; onAudio: (playing: boolean) => void;
+}) {
   const note = q.explanations[response] ?? q.explanations['default'] ?? null;
+  const audioUrl = audioUrlFor(q, response);
+  const audio = useRef<HTMLAudioElement | null>(null);
+  const [blocked, setBlocked] = useState(false); // the browser refused autoplay: show a Listen button
+
+  useEffect(() => {
+    if (!audioUrl) return;
+    const el = new Audio(audioUrl);
+    audio.current = el;
+    const on = () => onAudio(true);
+    const off = () => onAudio(false);
+    el.addEventListener('playing', on);
+    el.addEventListener('ended', off);
+    el.addEventListener('pause', off);
+    el.addEventListener('error', off);
+    el.play().catch(() => setBlocked(true));
+    return () => {
+      el.pause();
+      el.removeEventListener('playing', on);
+      el.removeEventListener('ended', off);
+      el.removeEventListener('pause', off);
+      el.removeEventListener('error', off);
+      audio.current = null;
+      onAudio(false);
+    };
+  }, [audioUrl, onAudio]);
+
+  const listen = () => {
+    setBlocked(false);
+    void audio.current?.play().catch(() => setBlocked(true));
+  };
   const right = q.choices.length > 0 ? q.answer.join(', ') : q.answer[0];
   return (
     <main className="explanation">
       <p className="tag soft">Not quite. Here's the idea.</p>
       <p className="answer-line">Correct answer: <strong>{right}</strong></p>
       {note ? <p className="note"><MathText text={note} /></p> : <p className="note"><MathText text={q.rationale} /></p>}
+      {audioUrl && blocked && <button className="listen" onClick={listen}>▶ Listen</button>}
       {q.diagram && <Diagram spec={q.diagram} />}
-      <button className="primary" onClick={onGotIt}>Got it</button>
+      <button className="primary" onClick={() => { audio.current?.pause(); onGotIt(); }}>Got it</button>
     </main>
   );
 }
