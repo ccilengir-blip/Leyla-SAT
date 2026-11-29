@@ -25,7 +25,7 @@ export function InstallButton() {
 
   if (installed || !evt) return null;
   return (
-    <button className="install" onClick={async () => { await evt.prompt(); await evt.userChoice; setEvt(null); }}>
+    <button className="link" onClick={async () => { await evt.prompt(); await evt.userChoice; setEvt(null); }}>
       Install the app on this computer
     </button>
   );

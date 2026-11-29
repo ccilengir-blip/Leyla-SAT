@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { Question } from '../engine/schema';
 import type { DomainId, Section, Tier } from '../engine/taxonomy';
+import type { EstimateAttempt } from '../engine/estimate';
 import type { DomainStats, Seen } from '../engine/rules';
 import type { SessionSummary } from '../engine/scoring';
 
@@ -114,4 +115,39 @@ export async function coachNote(summary: SessionSummary, domainName: string): Pr
 export async function reviewQuestion(id: string, keep: boolean) {
   const { error } = await supabase.rpc('review_question', { p_id: id, p_keep: keep });
   if (error) console.error('review not saved', error);
+}
+
+/** Days (YYYY-MM-DD, local time) with at least one session since `since`, for the streak dots. */
+export async function sessionDaysSince(since: Date): Promise<Set<string>> {
+  const { data } = await supabase.from('sessions').select('started_at').gte('started_at', since.toISOString());
+  return new Set((data ?? []).map((r) => localDay(new Date(r.started_at))));
+}
+
+export const localDay = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+export interface ParentSession {
+  started_at: string; ended_at: string | null; domain: string; answered: number | null; correct: number | null;
+}
+export interface ReviewRow { id: string; source_id: string; domain: string; skill: string; stem: string; review_note: string | null }
+
+/** Everything the parent view needs, in one round of queries. */
+export async function loadParent() {
+  const since = new Date(Date.now() - 10 * 7 * 24 * 3600 * 1000).toISOString();
+  const [s, a, r, n] = await Promise.all([
+    supabase.from('sessions').select('started_at, ended_at, domain, answered, correct').gte('started_at', since).order('started_at', { ascending: false }),
+    supabase.from('attempts').select('created_at, tier, correct, questions(section)').gte('created_at', since).limit(5000),
+    supabase.from('questions').select('id, source_id, domain, skill, stem, review_note').eq('status', 'review').limit(50),
+    supabase.from('weekly_notes').select('note').order('week_start', { ascending: false }).limit(1),
+  ]);
+  const attempts: EstimateAttempt[] = [];
+  for (const x of (a.data ?? []) as unknown as { created_at: string; tier: Tier; correct: boolean; questions: { section: Section } | null }[]) {
+    if (x.questions) attempts.push({ section: x.questions.section, tier: x.tier, correct: x.correct, at: Date.parse(x.created_at) });
+  }
+  return {
+    sessions: (s.data ?? []) as ParentSession[],
+    attempts,
+    review: (r.data ?? []) as ReviewRow[],
+    note: (n.data?.[0]?.note as string | undefined) ?? null,
+  };
 }

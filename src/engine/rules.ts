@@ -126,3 +126,41 @@ export function pickFollowUp(
   }
   return null;
 }
+
+// ---------- What Home shows ----------
+
+/**
+ * The most likely sessions after `today`, for the "Up next" list on Home.
+ * The real pick is a weighted draw, so this follows the same rules but takes the
+ * heaviest domain each time instead of drawing.
+ */
+export function likelyUpcoming(input: Omit<RotationInput, 'rand'>, today: DomainId, count: number): DomainId[] {
+  const out: DomainId[] = [];
+  const byId = (id: DomainId) => DOMAINS.find((d) => d.id === id)!;
+  let lastSection: Section = byId(today).section;
+  const lastDomainBySection = { ...input.lastDomainBySection, [lastSection]: today };
+  for (let i = 0; i < count; i++) {
+    let next: DomainId | null = null;
+    for (const section of [otherSection(lastSection), lastSection]) {
+      let pool = DOMAINS.filter((d) => d.section === section && input.available.includes(d.id));
+      if (pool.length === 0) continue;
+      const lastHere = lastDomainBySection[section];
+      if (pool.length > 1 && lastHere) pool = pool.filter((d) => d.id !== lastHere);
+      const weight = (d: Domain) => domainWeight(d, input.stats.find((s) => s.domain === d.id));
+      next = [...pool].sort((a, b) => weight(b) - weight(a))[0].id;
+      break;
+    }
+    if (!next) break;
+    out.push(next);
+    lastSection = byId(next).section;
+    lastDomainBySection[lastSection] = next;
+  }
+  return out;
+}
+
+/** A focus area is a domain the rotation favours because it is weak (PSAT or recent results). */
+export const FOCUS_WEIGHT = 1.2;
+export function isFocusArea(id: DomainId, stats: DomainStats[]): boolean {
+  const d = DOMAINS.find((x) => x.id === id)!;
+  return domainWeight(d, stats.find((s) => s.domain === id)) >= FOCUS_WEIGHT;
+}

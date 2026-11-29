@@ -1,22 +1,15 @@
 import { useState } from 'react';
 import { Session } from './components/Session';
 import { Progress } from './components/Progress';
-import { InstallButton } from './components/InstallButton';
+import { Home, Plan } from './components/Home';
 
 // No sign-in: anyone who opens the app (link or installed) is Leyla's single profile.
 export function App() {
-  const [view, setView] = useState<'home' | 'session' | 'progress'>('home');
+  const [view, setView] = useState<{ kind: 'home' } | { kind: 'session'; plan: Plan } | { kind: 'progress' }>({ kind: 'home' });
+  const [homeKey, setHomeKey] = useState(0);
+  const home = () => { setHomeKey((k) => k + 1); setView({ kind: 'home' }); };
 
-  if (view === 'session') return <Session onDone={() => setView('home')} />;
-  if (view === 'progress') return <Progress onBack={() => setView('home')} />;
-
-  return (
-    <div className="home">
-      <h1>Hi Lays</h1>
-      <p className="muted">15 minutes, one area of the SAT. The clock starts with the first question.</p>
-      <button className="primary big-btn" onClick={() => setView('session')}>Start today's session</button>
-      <InstallButton />
-      <button className="link" onClick={() => setView('progress')}>See Leyla's progress</button>
-    </div>
-  );
+  if (view.kind === 'session') return <Session plan={view.plan} onDone={home} />;
+  if (view.kind === 'progress') return <Progress onBack={home} />;
+  return <Home key={homeKey} onStart={(plan) => setView({ kind: 'session', plan })} onParent={() => setView({ kind: 'progress' })} />;
 }
