@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { supabase, getMember, Member } from './data/api';
 import { Session } from './components/Session';
 import { Progress } from './components/Progress';
+import { InstallButton } from './components/InstallButton';
 
 export function App() {
   const [member, setMember] = useState<Member | null | 'loading'>('loading');
@@ -30,6 +31,7 @@ export function App() {
       ) : (
         <button className="primary" onClick={() => setView('progress')}>See Leyla's progress</button>
       )}
+      <InstallButton />
       <button className="link" onClick={() => supabase.auth.signOut()}>Sign out</button>
     </div>
   );
@@ -51,6 +53,7 @@ function SignIn() {
           <button className="primary" type="submit">Email me a sign-in link</button>
         </form>
       )}
+      <InstallButton />
     </div>
   );
 }
