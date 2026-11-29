@@ -1,60 +1,65 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Question } from '../engine/schema';
 import { isCorrect } from '../engine/schema';
-import { DomainId, Tier, domainById } from '../engine/taxonomy';
-import { nextTier, pickFollowUp, pickNextDomain, pickQuestion, startingTier } from '../engine/rules';
+import { DomainId, Tier, domainById, sectionLabel } from '../engine/taxonomy';
+import { likelyUpcoming, nextTier, pickFollowUp, pickQuestion, startingTier } from '../engine/rules';
 import {
-  ClockState, canStartQuestion, dismissExplanation, formatRemaining, remainingMs, startExplanation, tick, withAudio,
+  ClockState, SESSION_MS, canStartQuestion, deadlineOf, dismissExplanation, formatRemaining, remainingMs, startExplanation, tick, withAudio,
 } from '../engine/clock';
 import { audioUrlFor } from '../engine/voice';
 import { Attempt, SessionSummary, fallbackNote, summarize } from '../engine/scoring';
 import * as api from '../data/api';
-import { Diagram, revealMsFor } from '../diagrams/Diagram';
+import { Diagram, STEP_MS, revealMsFor } from '../diagrams/Diagram';
 import { MathText } from './MathText';
+import type { Plan } from './Home';
+import { CalcButton, CheckIcon, ClockIcon, ColA, ColB, DesmosPanel, LockIcon, SectionTag, TopBar } from './ui';
 
 type Step =
   | { kind: 'loading' }
   | { kind: 'error'; message: string }
-  | { kind: 'question'; q: Question; isFollowUp: boolean; followUpOf: Question | null; shownAt: number }
-  | { kind: 'explanation'; q: Question; response: string; isFollowUp: boolean }
+  | { kind: 'question'; q: Question; isFollowUp: boolean; followUpOf: Question | null; shownAt: number; number: number }
+  | { kind: 'correct'; q: Question; response: string; number: number }
+  | { kind: 'explanation'; q: Question; response: string; isFollowUp: boolean; number: number; shownAt: number }
   | { kind: 'nearly-up' }
   | { kind: 'frozen'; summary: SessionSummary; note: string | null };
 
-export function Session({ onDone }: { onDone: () => void }) {
+export function Session({ plan, onDone }: { plan: Plan; onDone: () => void }) {
   const [step, setStep] = useState<Step>({ kind: 'loading' });
   const [clock, setClock] = useState<ClockState | null>(null);
   const [now, setNow] = useState(Date.now());
+  const [calcOpen, setCalcOpen] = useState(false);
   const ctx = useRef({
-    sessionId: '', domain: 'algebra' as DomainId, pool: [] as Question[], tier: 'Easy' as Tier,
+    sessionId: '', domain: plan.domain as DomainId, pool: [] as Question[], tier: 'Easy' as Tier,
     results: [] as boolean[], attempts: [] as Attempt[], used: new Set<string>(),
-    seen: [] as { questionId: string; at: number }[], offset: 0, finishing: false,
+    seen: [] as { questionId: string; at: number }[], offset: 0, finishing: false, number: 0,
   });
   const serverNow = useCallback(() => Date.now() + ctx.current.offset, []);
+  const domain = domainById(plan.domain);
+  const section = sectionLabel(domain.section);
 
-  // Start: pick the domain, open the session on the server, serve the first question.
+  // Start: open the session on the server and serve the first question (Home already chose the domain).
   useEffect(() => {
     (async () => {
       try {
-        const [hist, available] = await Promise.all([api.loadHistory(), api.availableDomains()]);
-        const domain = pickNextDomain({ ...hist, available, rand: Math.random() });
-        const d = domainById(domain);
-        const pool = await api.loadPool(domain);
-        const easy = hist.easyByDomain[domain] ?? { attempts: 0, correct: 0 };
+        const { hist } = plan;
+        const pool = await api.loadPool(plan.domain);
+        const easy = hist.easyByDomain[plan.domain] ?? { attempts: 0, correct: 0 };
         const c = ctx.current;
-        Object.assign(c, { domain, pool, tier: startingTier(easy.attempts, easy.correct), seen: hist.seen });
-        const first = pickQuestion(pool, { domain, tier: c.tier, excludeIds: c.used, seen: c.seen, now: Date.now(), rand: Math.random() });
-        if (!first) throw new Error('No questions ready yet for ' + d.name);
-        const s = await api.startSession(d.section, domain); // clock starts as the first question appears
+        Object.assign(c, { pool, tier: startingTier(easy.attempts, easy.correct), seen: hist.seen });
+        const first = pickQuestion(pool, { domain: plan.domain, tier: c.tier, excludeIds: c.used, seen: c.seen, now: Date.now(), rand: Math.random() });
+        if (!first) throw new Error('No questions ready yet for ' + domain.name);
+        const s = await api.startSession(domain.section, plan.domain); // clock starts as the first question appears
         c.sessionId = s.id;
         c.offset = s.offset;
         c.used.add(first.id);
+        c.number = 1;
         setClock({ startedAt: s.startedAt, phase: { kind: 'question', questionId: first.id } });
-        setStep({ kind: 'question', q: first, isFollowUp: false, followUpOf: null, shownAt: serverNow() });
+        setStep({ kind: 'question', q: first, isFollowUp: false, followUpOf: null, shownAt: serverNow(), number: 1 });
       } catch (e) {
         setStep({ kind: 'error', message: e instanceof Error ? e.message : String(e) });
       }
     })();
-  }, [serverNow]);
+  }, [plan, domain.name, domain.section, serverNow]);
 
   // Tick 4 times a second; freeze when the clock says so.
   useEffect(() => {
@@ -66,13 +71,13 @@ export function Session({ onDone }: { onDone: () => void }) {
     const c = ctx.current;
     if (c.finishing) return;
     c.finishing = true;
+    setCalcOpen(false);
     const summary = summarize(c.attempts);
-    const name = domainById(c.domain).name;
     setStep({ kind: 'frozen', summary, note: null });
-    const note = (await api.coachNote(summary, name)) ?? fallbackNote(summary, name);
+    const note = (await api.coachNote(summary, domain.name)) ?? fallbackNote(summary, domain.name);
     setStep({ kind: 'frozen', summary, note });
     await api.finishSession(c.sessionId, summary, note);
-  }, []);
+  }, [domain.name]);
 
   useEffect(() => {
     if (!clock) return;
@@ -86,6 +91,7 @@ export function Session({ onDone }: { onDone: () => void }) {
   const serveNext = useCallback((afterFollowUpOf: Question | null) => {
     const c = ctx.current;
     if (!clock) return;
+    setCalcOpen(false);
     const t = serverNow();
     if (!canStartQuestion(clock, t)) {
       setClock({ ...clock, phase: { kind: 'waiting' } });
@@ -107,18 +113,20 @@ export function Session({ onDone }: { onDone: () => void }) {
       }
     }
     if (!q) {
+      setClock({ ...clock, phase: { kind: 'waiting' } });
       setStep({ kind: 'nearly-up' });
       return;
     }
     c.used.add(q.id);
+    if (!isFollowUp) c.number += 1;
     setClock({ ...clock, phase: { kind: 'question', questionId: q.id } });
-    setStep({ kind: 'question', q, isFollowUp, followUpOf: isFollowUp ? afterFollowUpOf : null, shownAt: t });
+    setStep({ kind: 'question', q, isFollowUp, followUpOf: isFollowUp ? afterFollowUpOf : null, shownAt: t, number: c.number });
   }, [clock, serverNow]);
 
   const answer = useCallback((response: string) => {
     if (step.kind !== 'question' || !clock || clock.phase.kind === 'frozen') return;
     const c = ctx.current;
-    const { q, isFollowUp, followUpOf, shownAt } = step;
+    const { q, isFollowUp, followUpOf, shownAt, number } = step;
     const correct = isCorrect(q, response);
     const seconds = Math.round((serverNow() - shownAt) / 1000);
     c.attempts.push({ questionId: q.id, skill: q.skill, tier: q.difficulty as Tier, correct, seconds, isFollowUp });
@@ -127,16 +135,19 @@ export function Session({ onDone }: { onDone: () => void }) {
       c.results.push(correct);
       c.tier = nextTier(c.tier, c.results);
     }
+    setCalcOpen(false);
     if (correct) {
-      serveNext(null);
+      // Confirm at once; the next question (one tier harder, hidden from her) comes on "Next question".
+      setClock({ ...clock, phase: { kind: 'waiting' } });
+      setStep({ kind: 'correct', q, response, number });
     } else {
       setClock(startExplanation(clock, q.id, serverNow(), revealMsFor(q.diagram)));
-      setStep({ kind: 'explanation', q, response, isFollowUp });
+      setStep({ kind: 'explanation', q, response, isFollowUp, number, shownAt: Date.now() });
     }
-  }, [step, clock, serverNow, serveNext]);
+  }, [step, clock, serverNow]);
 
   // Julian's voice-over started or stopped. At 0:00 the clock waits for it to stop (60 s cap);
-  // the 4-per-second tick above does the freezing, so it also writes the summary.
+  // the regular tick does the freezing, so it also writes the summary.
   const onAudio = useCallback((playing: boolean) => {
     setClock((c) => (c ? withAudio(c, playing) : c));
   }, []);
@@ -154,52 +165,124 @@ export function Session({ onDone }: { onDone: () => void }) {
   }, [step, clock, serverNow, serveNext, freeze]);
 
   if (step.kind === 'loading') return <div className="center muted">Getting your session ready…</div>;
-  if (step.kind === 'error') return <div className="center"><p>{step.message}</p><button onClick={onDone}>Back</button></div>;
-  if (step.kind === 'frozen') return <EndScreen summary={step.summary} note={step.note} domain={domainById(ctx.current.domain).name} onDone={onDone} />;
+  if (step.kind === 'error') return <div className="center"><p>{step.message}</p><button className="btn" onClick={onDone}>Back</button></div>;
+  if (step.kind === 'frozen') {
+    const next = likelyUpcoming({ ...plan.hist, available: plan.available }, plan.domain, 1)[0];
+    return <EndScreen summary={step.summary} note={step.note} domain={domain.name} next={next ? domainById(next) : null} onDone={onDone} />;
+  }
 
-  const left = clock ? remainingMs(clock, serverNow()) : 0;
-  const pastZero = clock !== null && serverNow() >= clock.startedAt + 15 * 60 * 1000;
+  const t = serverNow();
+  const left = clock ? remainingMs(clock, t) : SESSION_MS;
+  const pastZero = clock !== null && t >= deadlineOf(clock);
+  const late = left <= 60000;
+  const pct = clock ? (100 * (t - clock.startedAt)) / SESSION_MS : 0;
+  const isMath = domain.section === 'MATH';
+  const showCalc = isMath && step.kind === 'question';
+  const detail = pastZero ? "Time's up"
+    : step.kind === 'question' && step.isFollowUp ? 'Follow-up · same skill'
+    : step.kind === 'question' || step.kind === 'correct' || step.kind === 'explanation' ? `${section} · Question ${step.number}`
+    : section;
+  const streak = (() => {
+    let n = 0;
+    for (const a of [...ctx.current.attempts].reverse()) { if (!a.correct) break; n++; }
+    return n;
+  })();
+
   return (
-    <div className="session">
-      <header className="bar">
-        <span className="domain">{domainById(ctx.current.domain).name}</span>
-        <span className={`timer ${left <= 60000 ? 'last-minute' : ''}`} aria-live="off">{pastZero ? 'Finishing up' : formatRemaining(left)}</span>
-      </header>
-      {step.kind === 'question' && <QuestionView key={step.q.id} q={step.q} isFollowUp={step.isFollowUp} onAnswer={answer} />}
-      {step.kind === 'explanation' && <ExplanationView key={step.q.id} q={step.q} response={step.response} onGotIt={gotIt} onAudio={onAudio} />}
-      {step.kind === 'nearly-up' && <div className="center muted">Time's nearly up. Nice work today.</div>}
+    <div className={`screen ${showCalc && calcOpen ? 'calcon' : ''}`}>
+      <TopBar domain={domain.name} detail={detail} time={pastZero ? 'Finishing up' : formatRemaining(left)} pct={pastZero ? 100 : pct} late={late} />
+      {step.kind === 'question' && (
+        <QuestionView key={step.q.id} q={step.q} isFollowUp={step.isFollowUp} lastMinute={late}
+          calc={isMath ? { open: calcOpen, toggle: () => setCalcOpen((o) => !o) } : null} onAnswer={answer} />
+      )}
+      {step.kind === 'correct' && <CorrectView q={step.q} response={step.response} streak={streak} onNext={() => serveNext(null)} />}
+      {step.kind === 'explanation' && clock && (
+        <ExplanationView key={step.q.id} q={step.q} response={step.response} onGotIt={gotIt}
+          pastZero={pastZero} finishPct={clock.phase.kind === 'explanation' && pastZero
+            ? (100 * (t - deadlineOf(clock))) / Math.max(1, (clock.phase.audioPlaying ? deadlineOf(clock) + 60000 : Math.min(clock.phase.revealEndsAt, deadlineOf(clock) + 60000)) - deadlineOf(clock)) : 0}
+          shownAt={step.shownAt} now={now} onAudio={onAudio} />
+      )}
+      {step.kind === 'nearly-up' && (
+        <main className="body">
+          <ColA>
+            <div className="ban am"><div className="ic"><ClockIcon /></div><div><strong>Almost time</strong><p>Not enough time for another question. Your summary appears at 0:00.</p></div></div>
+          </ColA>
+        </main>
+      )}
+      {showCalc && calcOpen && <DesmosPanel onClose={() => setCalcOpen(false)} />}
     </div>
   );
 }
 
-function QuestionView({ q, isFollowUp, onAnswer }: { q: Question; isFollowUp: boolean; onAnswer: (r: string) => void }) {
-  const [picked, setPicked] = useState<string>('');
+function Choices({ q, picked, onPick, state }: { q: Question; picked: string; onPick?: (id: string) => void; state: 'pk' | 'ok' }) {
   return (
-    <main className="question">
-      {isFollowUp && <p className="tag">Try one more on this skill</p>}
-      <p className="meta">{q.skill} · {q.difficulty}</p>
-      {q.passage && <blockquote className="passage"><MathText text={q.passage} /></blockquote>}
-      {q.figureUrl && <img className="figure" src={q.figureUrl} alt="Figure for this question" />}
-      <p className="stem"><MathText text={q.stem} /></p>
-      {q.choices.length > 0 ? (
-        <div className="choices">
-          {q.choices.map((c) => (
-            <button key={c.id} className={`choice ${picked === c.id ? 'picked' : ''}`} onClick={() => setPicked(c.id)}>
-              <span className="letter">{c.id}</span><MathText text={c.text} />
-            </button>
-          ))}
-        </div>
-      ) : (
-        <input className="gridin" inputMode="decimal" placeholder="Your answer" value={picked} onChange={(e) => setPicked(e.target.value)} />
-      )}
-      <button className="primary" disabled={!picked} onClick={() => onAnswer(picked)}>Check</button>
-      <p className="attribution">Question © College Board, SAT Suite Question Bank ({q.sourceId})</p>
-    </main>
+    <div className="chs" role="radiogroup" aria-label="Answer choices">
+      {q.choices.map((c) => (
+        <button key={c.id} role="radio" aria-checked={picked === c.id} className={`ch ${picked === c.id ? state : ''}`}
+          disabled={!onPick} onClick={() => onPick?.(c.id)}>
+          <span>{c.id}</span><span><MathText text={c.text} /></span>
+        </button>
+      ))}
+    </div>
   );
 }
 
-function ExplanationView({ q, response, onGotIt, onAudio }: {
-  q: Question; response: string; onGotIt: () => void; onAudio: (playing: boolean) => void;
+const Attribution = ({ q }: { q: Question }) => <div className="sm">Question © College Board, SAT Suite Question Bank ({q.sourceId})</div>;
+
+function QuestionView({ q, isFollowUp, lastMinute, calc, onAnswer }: {
+  q: Question; isFollowUp: boolean; lastMinute: boolean; calc: { open: boolean; toggle: () => void } | null; onAnswer: (r: string) => void;
+}) {
+  const [picked, setPicked] = useState<string>('');
+  const calcBtn = calc && <CalcButton open={calc.open} onToggle={calc.toggle} />;
+  return (
+    <>
+      <main className="body">
+        <ColA>
+          {isFollowUp ? <div className="row"><span className="tag">Try one more on this skill</span>{calcBtn}</div> : calcBtn}
+          {lastMinute && (
+            <div className="ban am"><div className="ic"><ClockIcon /></div><div><strong>Under a minute left</strong><p>Finish this one if you can. Anything still open at 0:00 won't count against you.</p></div></div>
+          )}
+          <div className="sm" style={{ fontSize: 13 }}>{q.skill}</div>
+          <div className="q">
+            {q.passage && <p className="passage"><MathText text={q.passage} /></p>}
+            {q.figureUrl && <img className="figure" src={q.figureUrl} alt="Figure for this question" />}
+            <p className="stem"><MathText text={q.stem} /></p>
+          </div>
+          <Attribution q={q} />
+        </ColA>
+        <ColB>
+          {q.choices.length > 0
+            ? <Choices q={q} picked={picked} onPick={setPicked} state="pk" />
+            : <input className="gridin" inputMode="decimal" placeholder="Your answer" aria-label="Your answer" value={picked} onChange={(e) => setPicked(e.target.value)} />}
+        </ColB>
+      </main>
+      <footer className="foot"><button className="btn" disabled={!picked} onClick={() => onAnswer(picked)}>Check</button></footer>
+    </>
+  );
+}
+
+function CorrectView({ q, response, streak, onNext }: { q: Question; response: string; streak: number; onNext: () => void }) {
+  return (
+    <>
+      <main className="body">
+        <ColA>
+          <div className="ban good"><div className="ic"><CheckIcon /></div><div><strong>Correct!</strong><p>Nice work. Keep it going.</p></div></div>
+          {streak >= 2 && <div className="card row" style={{ justifyContent: 'flex-start' }}><span className="sm" style={{ fontSize: 13 }}>Streak</span><b>{streak} in a row</b></div>}
+        </ColA>
+        <ColB>
+          {q.choices.length > 0
+            ? <Choices q={q} picked={response} state="ok" />
+            : <div className="ch ok"><span>✓</span>{response}</div>}
+        </ColB>
+      </main>
+      <footer className="foot"><button className="btn" autoFocus onClick={onNext}>Next question</button></footer>
+    </>
+  );
+}
+
+function ExplanationView({ q, response, onGotIt, pastZero, finishPct, shownAt, now, onAudio }: {
+  q: Question; response: string; onGotIt: () => void; pastZero: boolean; finishPct: number; shownAt: number; now: number;
+  onAudio: (playing: boolean) => void;
 }) {
   const note = q.explanations[response] ?? q.explanations['default'] ?? null;
   const audioUrl = audioUrlFor(q, response);
@@ -233,30 +316,92 @@ function ExplanationView({ q, response, onGotIt, onAudio }: {
     void audio.current?.play().catch(() => setBlocked(true));
   };
   const right = q.choices.length > 0 ? q.answer.join(', ') : q.answer[0];
+  const spec = q.diagram;
+  const totalSteps = spec?.kind === 'steps' ? spec.steps.length : 0;
+  const shownSteps = Math.min(totalSteps, 1 + Math.floor((now - shownAt) / STEP_MS));
   return (
-    <main className="explanation">
-      <p className="tag soft">Not quite. Here's the idea.</p>
-      <p className="answer-line">Correct answer: <strong>{right}</strong></p>
-      {note ? <p className="note"><MathText text={note} /></p> : <p className="note"><MathText text={q.rationale} /></p>}
-      {audioUrl && blocked && <button className="listen" onClick={listen}>▶ Listen</button>}
-      {q.diagram && <Diagram spec={q.diagram} />}
-      <button className="primary" onClick={() => { audio.current?.pause(); onGotIt(); }}>Got it</button>
-    </main>
+    <>
+      <main className="body">
+        <ColA>
+          {pastZero ? (
+            <div className="ban am"><div className="ic"><ClockIcon /></div><div><strong>Time's up</strong><p>This explanation finishes, then your summary appears.</p></div></div>
+          ) : (
+            <div><span className="tag bad">Not quite. Here's the idea.</span></div>
+          )}
+          <div className="facts" style={{ gridTemplateColumns: '1fr 1fr' }}>
+            <div style={{ background: 'var(--bad-soft)' }}>You chose <b style={{ display: 'inline', color: 'var(--bad)' }}>{response}</b></div>
+            <div style={{ background: 'var(--good-soft)' }}>Correct answer <b style={{ display: 'inline', color: 'var(--good)' }}><MathText text={right} /></b></div>
+          </div>
+          {audioUrl && blocked && <button className="btn ghost listen" onClick={listen}>▶ Listen</button>}
+          <p className="note"><MathText text={note ?? q.rationale} /></p>
+          {pastZero && (
+            <div>
+              <div className="track late" style={{ height: 6, margin: 0 }}><i style={{ width: `${Math.min(100, finishPct)}%`, transition: 'width .25s linear' }} /></div>
+              <div className="sm" style={{ marginTop: 6 }}>Summary in a few seconds</div>
+            </div>
+          )}
+        </ColA>
+        <ColB>
+          {spec ? (
+            <div className="dg">
+              <div className="row">
+                <span className="lbl">Instant diagram</span>
+                {totalSteps > 1 && <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--accent)' }}>Step {shownSteps} of {totalSteps}</span>}
+              </div>
+              <Diagram spec={spec} />
+            </div>
+          ) : (
+            <div className="card"><span className="lbl">From the official rationale</span><p><MathText text={q.rationale} /></p></div>
+          )}
+        </ColB>
+      </main>
+      <footer className="foot"><button className="btn" onClick={() => { audio.current?.pause(); onGotIt(); }}>{pastZero ? 'Show my summary' : 'Got it'}</button></footer>
+    </>
   );
 }
 
-function EndScreen({ summary, note, domain, onDone }: { summary: SessionSummary; note: string | null; domain: string; onDone: () => void }) {
+function EndScreen({ summary, note, domain, next, onDone }: {
+  summary: SessionSummary; note: string | null; domain: string; next: ReturnType<typeof domainById> | null; onDone: () => void;
+}) {
+  const [shown, setShown] = useState(0);
+  useEffect(() => { const r = requestAnimationFrame(() => requestAnimationFrame(() => setShown(summary.percent))); return () => cancelAnimationFrame(r); }, [summary.percent]);
+  const C = 477.5;
+  const wins: string[] = [];
+  const times = (n: number) => (n === 1 ? 'once' : n === 2 ? 'twice' : `${n} times`);
+  if (summary.hardCorrect > 0) wins.push(`Got a Hard question right ${times(summary.hardCorrect)}`);
+  else if (summary.mediumHardCorrect > 0) wins.push(`${summary.mediumHardCorrect} right at Medium or Hard`);
+  if (summary.followUpsCorrect > 0) wins.push(`Fixed ${summary.followUpsCorrect === 1 ? 'a miss' : `${summary.followUpsCorrect} misses`} with the follow-up question`);
+  if (summary.answered > 0) wins.push(`Worked through ${summary.answered} question${summary.answered === 1 ? '' : 's'} in 15 minutes`);
   return (
-    <div className="end">
-      <p className="muted">Session complete · {domain}</p>
-      <div className="big">{summary.percent}%</div>
-      <p>{summary.correct} of {summary.answered} correct</p>
-      <ul className="wins">
-        {summary.mediumHardCorrect > 0 && <li>{summary.mediumHardCorrect} right at Medium or Hard</li>}
-        {summary.followUpsCorrect > 0 && <li>{summary.followUpsCorrect} mistake{summary.followUpsCorrect > 1 ? 's' : ''} fixed on the follow-up</li>}
-      </ul>
-      <p className="coach">{note ?? '…'}</p>
-      <button className="primary" onClick={onDone}>Done</button>
+    <div className="screen">
+      <main className="body" style={{ gap: 16 }}>
+        <ColA>
+          <span className="lock"><LockIcon />Session closed at 15:00</span>
+          <div className="ring">
+            <svg viewBox="0 0 176 176" aria-hidden="true">
+              <circle cx="88" cy="88" r="76" fill="none" stroke="var(--accent-soft)" strokeWidth="16" />
+              <circle className="v" cx="88" cy="88" r="76" fill="none" stroke="var(--accent)" strokeWidth="16" strokeLinecap="round"
+                strokeDasharray={C} strokeDashoffset={C * (1 - shown / 100)} />
+            </svg>
+            <div><strong>{summary.percent}%</strong><span className="sm" style={{ fontSize: 13 }}>{summary.correct} of {summary.answered} correct</span></div>
+          </div>
+          <div style={{ textAlign: 'center' }}>
+            <div style={{ fontSize: 26, fontWeight: 800, letterSpacing: '-.02em' }}>Great work, Lays!</div>
+            <div className="sm" style={{ fontSize: 14 }}>{domain} · 15 focused minutes</div>
+          </div>
+        </ColA>
+        <ColB>
+          {wins.length > 0 && <ul className="wins">{wins.map((w) => <li key={w}>{w}</li>)}</ul>}
+          <div className="card"><span className="lbl">From your coach</span><p>{note ?? '…'}</p></div>
+          {next && (
+            <div className="box row">
+              <div><span className="lbl">Next session</span><div style={{ fontWeight: 700 }}>{next.name}</div></div>
+              <SectionTag section={next.section} />
+            </div>
+          )}
+        </ColB>
+      </main>
+      <footer className="foot"><button className="btn" onClick={onDone}>Done</button></footer>
     </div>
   );
 }
