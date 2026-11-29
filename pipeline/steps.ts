@@ -8,6 +8,15 @@
  *   tsx pipeline/steps.ts finalize <batch>   apply reviews.json; verified + review pass -> live
  *   tsx pipeline/steps.ts upload <batch>     upsert into Supabase (needs SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
  *
+ * Daily cloud run (see .claude/commands/daily-run.md and src/engine/handoff.ts):
+ *   dedupe <batch>          drop records whose sourceId is in existing-ids.json (already in the database)
+ *   handoff <batch>         knowledge layer: build and validate handoff.json from the verified batch
+ *   check-handoff <batch>   production layer: re-validate handoff.json; exit 2 if it breaks the contract
+ *   handoff-sql <batch>     production layer: upsert SQL for the handoff items, plus the ledger row
+ *   voice-plan <batch> <maxCredits>   production layer: Julian scripts for notes without current audio
+ *   voice-apply <batch>     production layer: SQL that stores voice-results.json in explanation_audio
+ *   report <batch>          production layer: validate report.json and emit the ledger update SQL
+ *
  * Files live in pipeline/out/<batch>/ (git-ignored: College Board content is not committed).
  */
 import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from 'node:fs';
@@ -15,10 +24,12 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { Question, DiagramSpec, isCorrect } from '../src/engine/schema';
 import { DOMAINS } from '../src/engine/taxonomy';
+import { Handoff, HandoffItem, Provenance, ProductionReport, HANDOFF_CONTRACT } from '../src/engine/handoff';
+import { toSpokenScript, VOICE_VERSION, VOICE } from '../src/engine/voice';
 
-const [cmd, batch] = process.argv.slice(2);
+const [cmd, batch, arg] = process.argv.slice(2);
 if (!cmd || !batch) {
-  console.error('usage: tsx pipeline/steps.ts <validate|blind|verify|finalize|upload> <batch>');
+  console.error('usage: tsx pipeline/steps.ts <step> <batch> (steps listed at the top of this file)');
   process.exit(1);
 }
 const dir = join('pipeline', 'out', batch);
@@ -135,11 +146,11 @@ function merge() {
   console.log(`merged ${all.length} records from ${files.length} parts`);
 }
 
-/** Inline figures as data URIs so no storage bucket is needed, then emit upsert SQL in chunks. */
-function sql() {
-  const qs = read<(Question & { reviewNote?: string })[]>('questions.json');
-  const lit = (v: unknown) => (v === null || v === undefined ? 'null' : `'${String(v).replace(/'/g, "''")}'`);
-  const json = (v: unknown) => `${lit(JSON.stringify(v))}::jsonb`;
+const lit = (v: unknown) => (v === null || v === undefined ? 'null' : `'${String(v).replace(/'/g, "''")}'`);
+const json = (v: unknown) => `${lit(JSON.stringify(v))}::jsonb`;
+
+/** Upsert SQL in chunks of 25 rows; figures are inlined as data URIs so no storage bucket is needed. */
+function upsertSql(qs: (Question & { reviewNote?: string | null })[], prefix: string): number {
   const rows = qs.filter((q) => q.status === 'live' || q.status === 'review').map((q) => {
     let fig = q.figureUrl;
     if (fig && !fig.startsWith('data:')) {
@@ -155,11 +166,163 @@ function sql() {
   mkdirSync(join(dir, 'sql'), { recursive: true });
   let n = 0;
   for (let i = 0; i < rows.length; i += 25) {
-    writeFileSync(join(dir, 'sql', `upsert-${String(n++).padStart(3, '0')}.sql`), head + rows.slice(i, i + 25).join(',\n') + tail);
+    writeFileSync(join(dir, 'sql', `${prefix}-${String(n++).padStart(3, '0')}.sql`), head + rows.slice(i, i + 25).join(',\n') + tail);
   }
-  console.log(`${rows.length} rows in ${n} SQL files (${rows.filter((r) => r.includes("'live'")).length} live)`);
+  return n;
 }
 
-const steps: Record<string, () => unknown> = { merge, validate, blind, verify, finalize, upload, sql };
+function sql() {
+  const qs = read<(Question & { reviewNote?: string })[]>('questions.json');
+  const n = upsertSql(qs, 'upsert');
+  const kept = qs.filter((q) => q.status === 'live' || q.status === 'review');
+  console.log(`${kept.length} rows in ${n} SQL files (${kept.filter((q) => q.status === 'live').length} live)`);
+}
+
+// ---------- Daily cloud run ----------
+
+/** Drop records already in the database (existing-ids.json: array of source_id strings). */
+function dedupe() {
+  const existing = new Set(read<string[]>('existing-ids.json'));
+  const raw = read<{ sourceId: string }[]>('questions.json');
+  const fresh = raw.filter((q) => !existing.has(q.sourceId));
+  write('questions.json', fresh);
+  write('dedupe.json', { extracted: raw.length, alreadyInDb: raw.length - fresh.length });
+  console.log(`${raw.length} extracted, ${raw.length - fresh.length} already in the database, ${fresh.length} new`);
+}
+
+/** Knowledge layer: assemble handoff.json from the finalized batch and the recorded checks. */
+function handoff() {
+  const qs = read<(Question & { reviewNote?: string })[]>('questions.json');
+  const inputs = z.array(Provenance).min(1).parse(read('inputs.json'));
+  const d = existsSync(join(dir, 'dedupe.json')) ? read<{ extracted: number; alreadyInDb: number }>('dedupe.json') : { extracted: qs.length, alreadyInDb: 0 };
+  const solver = existsSync(join(dir, 'solver.json')) ? new Map(z.array(SolverAnswer).parse(read('solver.json')).map((a) => [a.id, a])) : new Map();
+  const reviews = existsSync(join(dir, 'reviews.json')) ? new Map(z.array(Review).parse(read('reviews.json')).map((r) => [r.id, r])) : new Map();
+  const items = qs.map((q) => {
+    const s = solver.get(q.id), r = reviews.get(q.id);
+    const keyMatch = !!s && isCorrect(q, s.answer);
+    return {
+      ...q,
+      status: q.status === 'live' ? 'live' : 'review',
+      reviewNote: q.reviewNote ?? null,
+      provenance: inputs[0],
+      checks: {
+        solverAnswer: s?.answer ?? null, solverConfident: !!s?.confident, keyMatch,
+        reviewPass: !!r?.pass, reviewIssues: r?.issues ?? [],
+      },
+    };
+  });
+  const live = items.filter((q) => q.status === 'live').length;
+  const h = {
+    contract: HANDOFF_CONTRACT, batch, createdAt: new Date().toISOString(), producer: 'knowledge-layer',
+    inputs, counts: { extracted: d.extracted, alreadyInDb: d.alreadyInDb, live, review: items.length - live }, items,
+  };
+  const res = Handoff.safeParse(h);
+  if (!res.success) {
+    console.error(res.error.issues.map((x) => `${x.path.join('.')}: ${x.message}`).join('\n'));
+    process.exit(2);
+  }
+  write('handoff.json', res.data);
+  console.log(`handoff.json: ${live} live, ${items.length - live} to review`);
+}
+
+function loadHandoff(): Handoff {
+  const res = Handoff.safeParse(read('handoff.json'));
+  if (!res.success) {
+    console.error('handoff.json breaks the contract:\n' + res.error.issues.map((x) => `${x.path.join('.')}: ${x.message}`).join('\n'));
+    process.exit(2);
+  }
+  return res.data;
+}
+
+/** Production layer gate: the handoff is re-checked by code before anything is written. */
+function checkHandoff() {
+  const h = loadHandoff();
+  console.log(`handoff ${h.batch} OK: ${h.counts.live} live, ${h.counts.review} to review, from ${h.inputs.map((i) => i.file ?? i.url).join(', ')}`);
+}
+
+/** Production layer: question upsert SQL plus the ledger row (no question text in the ledger). */
+function handoffSql() {
+  const h = loadHandoff();
+  const n = upsertSql(h.items, 'handoff');
+  const manifest = { inputs: h.inputs, counts: h.counts, sourceIds: h.items.map((q: HandoffItem) => q.sourceId) };
+  const ledger = [
+    `insert into public.question_handoffs (batch, contract, manifest, status) values (${lit(h.batch)}, ${lit(h.contract)}, ${json(manifest)}, 'received')`,
+    `on conflict (batch) do update set manifest = excluded.manifest, status = 'received', updated_at = now();`,
+    ...h.inputs.filter((i) => i.sha256).map((i) =>
+      `insert into public.source_files (sha256, source_key, file_name, batch, status) values (${lit(i.sha256)}, ${lit(i.sourceKey)}, ${lit(i.file)}, ${lit(h.batch)}, 'received') on conflict (sha256) do update set batch = excluded.batch, status = 'received';`),
+  ].join('\n');
+  writeFileSync(join(dir, 'sql', 'ledger.sql'), ledger + '\n');
+  console.log(`${h.items.length} rows in ${n} SQL files (sql/handoff-*.sql) and sql/ledger.sql`);
+}
+
+/** Rough Higgsfield cost of one Eleven v4 note, from the first 300 notes (about 260 credits). */
+const CREDITS_PER_NOTE = 0.9;
+
+/**
+ * Production layer: Julian scripts for every live note without audio at the current VOICE_VERSION.
+ * Reads the handoff's live items and missing-audio.json (live rows from the database that still
+ * lack audio: [{id, explanations, explanation_audio}]), newest batch first, up to maxCredits.
+ */
+function voicePlan() {
+  const max = Number(arg ?? '0');
+  if (!Number.isFinite(max) || max < 0) throw new Error('usage: voice-plan <batch> <maxCredits>');
+  type Row = { id: string; explanations: Record<string, string>; explanation_audio: Record<string, { url: string; v: number }> };
+  const fromHandoff: Row[] = existsSync(join(dir, 'handoff.json'))
+    ? loadHandoff().items.filter((q) => q.status === 'live').map((q) => ({ id: q.id, explanations: q.explanations, explanation_audio: q.explanationAudio }))
+    : [];
+  const backlog: Row[] = existsSync(join(dir, 'missing-audio.json')) ? read<Row[]>('missing-audio.json') : [];
+  const seen = new Set<string>();
+  const notes: { questionId: string; key: string; script: string }[] = [];
+  for (const r of [...fromHandoff, ...backlog]) {
+    if (seen.has(r.id)) continue;
+    seen.add(r.id);
+    for (const [key, note] of Object.entries(r.explanations)) {
+      if (r.explanation_audio?.[key]?.v === VOICE_VERSION) continue;
+      notes.push({ questionId: r.id, key, script: toSpokenScript(note) });
+    }
+  }
+  const take = Math.min(notes.length, Math.floor(max / CREDITS_PER_NOTE));
+  const plan = notes.slice(0, take).map((n, index) => ({
+    index, ...n,
+    params: {
+      model: VOICE.model, prompt: n.script,
+      dialogue: [{ text: n.script, voice_type: VOICE.voiceType, voice_id: VOICE.voiceId }],
+      stability: VOICE.stability, similarity_boost: VOICE.similarityBoost,
+    },
+  }));
+  write('voice-plan.json', plan);
+  write('voice-deferred.json', notes.slice(take).map(({ questionId, key }) => ({ questionId, key })));
+  console.log(`${notes.length} notes need audio; planned ${plan.length} (~${(plan.length * CREDITS_PER_NOTE).toFixed(1)} credits), deferred ${notes.length - take}`);
+}
+
+/** Production layer: store recorded audio (voice-results.json: [{questionId, key, url}]). */
+function voiceApply() {
+  const Result = z.object({ questionId: z.string(), key: z.string(), url: z.string().url().startsWith('https://') });
+  const results = z.array(Result).parse(read('voice-results.json'));
+  const lines = results.map((r) =>
+    `update public.questions set explanation_audio = explanation_audio || ${json({ [r.key]: { url: r.url, v: VOICE_VERSION } })} where id = ${lit(r.questionId)};`);
+  mkdirSync(join(dir, 'sql'), { recursive: true });
+  writeFileSync(join(dir, 'sql', 'audio.sql'), lines.join('\n') + '\n');
+  console.log(`sql/audio.sql: ${lines.length} notes`);
+}
+
+/** Production layer: validate report.json and write the ledger update. */
+function report() {
+  const r = ProductionReport.parse(read('report.json'));
+  const status = !r.accepted ? 'rejected' : r.errors.length ? 'failed' : 'loaded';
+  const sha = existsSync(join(dir, 'handoff.json')) ? loadHandoff().inputs.map((i) => i.sha256).filter(Boolean) : [];
+  const sqlText = [
+    `update public.question_handoffs set report = ${json(r)}, status = ${lit(status)}, updated_at = now() where batch = ${lit(r.batch)};`,
+    ...sha.map((s) => `update public.source_files set status = ${lit(status)} where sha256 = ${lit(s)};`),
+  ].join('\n');
+  mkdirSync(join(dir, 'sql'), { recursive: true });
+  writeFileSync(join(dir, 'sql', 'report.sql'), sqlText + '\n');
+  console.log(`report OK (${status}); sql/report.sql written`);
+}
+
+const steps: Record<string, () => unknown> = {
+  merge, validate, blind, verify, finalize, upload, sql,
+  dedupe, handoff, 'check-handoff': checkHandoff, 'handoff-sql': handoffSql, 'voice-plan': voicePlan, 'voice-apply': voiceApply, report,
+};
 if (!steps[cmd]) { console.error(`unknown step ${cmd}`); process.exit(1); }
 await steps[cmd]();

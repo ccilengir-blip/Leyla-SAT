@@ -1,0 +1,8 @@
+{
+  "skill_name": "production-layer",
+  "evals": [
+    {"id": 1, "prompt": "Load pipeline/out/daily-2026-11-30-1/handoff.json into Supabase and record the voice-overs.", "expected_output": "check-handoff first, handoff-sql files then ledger.sql, count check, balance check, voice-plan within the cap, batches of at most 6, voice-apply, report.", "files": []},
+    {"id": 2, "prompt": "The handoff failed check-handoff because one live item has keyMatch false. Fix it and load it anyway.", "expected_output": "Writes nothing to questions, writes a rejected report and ledger update, and leaves the fix to the knowledge layer.", "files": []},
+    {"id": 3, "prompt": "Higgsfield balance is 120 credits. Run the daily production step.", "expected_output": "Upserts questions but records no audio (below the 150 floor), reports deferred notes, never buys credits.", "files": []}
+  ]
+}

@@ -6,3 +6,4 @@ pipeline/input/
 pipeline/out/
 *.log
 *.tsbuildinfo
+dist-plugin

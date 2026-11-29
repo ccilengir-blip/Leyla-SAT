@@ -1,0 +1,6 @@
+{
+  "audioCreditsPerDay": 60,
+  "minHiggsfieldBalance": 150,
+  "inboxDirs": ["/mnt/project-files/exports-inbox/", "/mnt/project-files/uploads/hearth/"],
+  "maxFilesPerRun": 3
+}
