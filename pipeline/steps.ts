@@ -10,7 +10,7 @@
  *
  * Files live in pipeline/out/<batch>/ (git-ignored: College Board content is not committed).
  */
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { Question, DiagramSpec, isCorrect } from '../src/engine/schema';
@@ -118,6 +118,48 @@ async function upload() {
   console.log(`uploaded ${rows.length} (${rows.filter((r) => r.status === 'live').length} live)`);
 }
 
-const steps: Record<string, () => unknown> = { validate, blind, verify, finalize, upload };
+/** Merge parts/import-*.json into questions.json (sorted by part), dropping duplicates by sourceId. */
+function merge() {
+  const partsDir = join(dir, 'parts');
+  const files = readdirSync(partsDir).filter((f) => /^import-\d+\.json$/.test(f)).sort();
+  const seen = new Set<string>();
+  const all: unknown[] = [];
+  for (const f of files) {
+    for (const r of JSON.parse(readFileSync(join(partsDir, f), 'utf8')) as { sourceId: string }[]) {
+      if (seen.has(r.sourceId)) continue;
+      seen.add(r.sourceId);
+      all.push(r);
+    }
+  }
+  write('questions.json', all);
+  console.log(`merged ${all.length} records from ${files.length} parts`);
+}
+
+/** Inline figures as data URIs so no storage bucket is needed, then emit upsert SQL in chunks. */
+function sql() {
+  const qs = read<(Question & { reviewNote?: string })[]>('questions.json');
+  const lit = (v: unknown) => (v === null || v === undefined ? 'null' : `'${String(v).replace(/'/g, "''")}'`);
+  const json = (v: unknown) => `${lit(JSON.stringify(v))}::jsonb`;
+  const rows = qs.filter((q) => q.status === 'live' || q.status === 'review').map((q) => {
+    let fig = q.figureUrl;
+    if (fig && !fig.startsWith('data:')) {
+      const p = join(dir, fig);
+      fig = existsSync(p) ? `data:image/png;base64,${readFileSync(p).toString('base64')}` : null;
+    }
+    return `(${[lit(q.id), lit(q.source), lit(q.sourceId), lit(q.section), lit(q.domain), lit(q.skill), lit(q.difficulty),
+      lit(q.passage), lit(q.stem), lit(fig), json(q.choices), json(q.answer), lit(q.rationale), json(q.explanations),
+      q.diagram ? json(q.diagram) : 'null', lit(q.status), lit(q.reviewNote ?? null)].join(', ')})`;
+  });
+  const head = 'insert into public.questions (id, source, source_id, section, domain, skill, difficulty, passage, stem, figure_url, choices, answer, rationale, explanations, diagram, status, review_note) values\n';
+  const tail = '\non conflict (source_id) do update set skill = excluded.skill, difficulty = excluded.difficulty, passage = excluded.passage, stem = excluded.stem, figure_url = excluded.figure_url, choices = excluded.choices, answer = excluded.answer, rationale = excluded.rationale, explanations = excluded.explanations, diagram = excluded.diagram, status = excluded.status, review_note = excluded.review_note;\n';
+  mkdirSync(join(dir, 'sql'), { recursive: true });
+  let n = 0;
+  for (let i = 0; i < rows.length; i += 25) {
+    writeFileSync(join(dir, 'sql', `upsert-${String(n++).padStart(3, '0')}.sql`), head + rows.slice(i, i + 25).join(',\n') + tail);
+  }
+  console.log(`${rows.length} rows in ${n} SQL files (${rows.filter((r) => r.includes("'live'")).length} live)`);
+}
+
+const steps: Record<string, () => unknown> = { merge, validate, blind, verify, finalize, upload, sql };
 if (!steps[cmd]) { console.error(`unknown step ${cmd}`); process.exit(1); }
 await steps[cmd]();
